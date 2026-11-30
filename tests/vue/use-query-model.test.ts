@@ -161,6 +161,35 @@ describe("useQueryModel", () => {
     stop();
   });
 
+  it("keeps an unchanged object, tuple, or JSON value so watchers stay quiet", async () => {
+    const catalog = defineQueryModel({
+      price: param.object({ min: param.integer().optional(), max: param.integer().optional() }),
+      range: param.tuple([param.integer(), param.integer()]).optional(),
+      view: param.json().optional(),
+      page: param.integer({ min: 1 }).default(1),
+    });
+    const view = encodeURIComponent('{"a":[1,{"b":2}]}');
+    const adapter = createMemoryQueryAdapter({
+      initial: `?price.min=1&range=1&range=2&view=${view}`,
+    });
+    const { result: filters, stop } = withScope(() => useQueryModel(catalog, { adapter }));
+    const watcher = vi.fn<() => void>();
+    watch(() => [filters.values.price, filters.values.range, filters.values.view], watcher);
+    const before = filters.values.price;
+
+    await filters.update({ page: 2 });
+    await filters.update({ view: { a: [1, { b: 2 }] }, price: { min: 1, max: undefined } });
+    await nextTick();
+    expect(filters.values.price).toBe(before);
+    expect(watcher).not.toHaveBeenCalled();
+
+    await filters.update({ price: { min: 2, max: undefined } });
+    await nextTick();
+    expect(watcher).toHaveBeenCalledTimes(1);
+    expect(filters.values.price).toStrictEqual({ min: 2, max: undefined });
+    stop();
+  });
+
   it("forwards every operation to the runtime", async () => {
     const adapter = createMemoryQueryAdapter({ initial: "?page=4&search=vue&utm=x" });
     const { result: filters, stop } = withScope(() => useQueryModel(productFilters, { adapter }));

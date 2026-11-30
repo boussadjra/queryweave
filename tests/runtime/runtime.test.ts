@@ -315,3 +315,105 @@ describe("dates in transitions", () => {
     }
   });
 });
+
+describe("composed values in transitions", () => {
+  const catalog = defineQueryModel({
+    page: param.integer({ min: 1 }).default(1),
+    price: param.object({
+      min: param.integer().optional(),
+      max: param.integer().optional(),
+    }),
+    range: param.tuple([param.integer(), param.integer()]).optional(),
+    view: param.json().default({ mode: "grid" }),
+  });
+
+  function setupCatalog(initial = "") {
+    const adapter = createMemoryQueryAdapter({ initial });
+    const runtime = createQueryRuntime({ model: catalog, adapter });
+    return { adapter, runtime };
+  }
+
+  it("writes an object's fields under dotted keys and replaces it as a whole", async () => {
+    const { adapter, runtime } = setupCatalog("?price.min=10&price.max=50");
+    expect(runtime.read().values.price).toStrictEqual({ min: 10, max: 50 });
+
+    await runtime.update({ price: { min: 20, max: undefined } });
+    expect(adapter.current()).toBe("price.min=20");
+  });
+
+  it("preserves a dotted key the object does not declare", async () => {
+    const { adapter, runtime } = setupCatalog("?price.currency=EUR&utm_source=news");
+    await runtime.update({ price: { min: 5, max: undefined }, page: 2 });
+    expect(adapter.current()).toBe("page=2&price.min=5&price.currency=EUR&utm_source=news");
+  });
+
+  it("removes and resets every key an object owns", async () => {
+    const { adapter, runtime } = setupCatalog("?page=3&price.min=10&price.max=50");
+    await runtime.remove("price");
+    expect(adapter.current()).toBe("page=3");
+
+    const second = setupCatalog("?page=3&price.min=10&price.max=50&utm=x");
+    await second.runtime.reset("price");
+    expect(second.adapter.current()).toBe("page=3&utm=x");
+    expect(second.runtime.read().values.price).toStrictEqual({ min: undefined, max: undefined });
+  });
+
+  it("brings back a removed object when a later transition sets it", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = createMemoryQueryAdapter({ initial: "?price.min=10" });
+      const runtime = createQueryRuntime({ model: catalog, adapter, throttle: 100 });
+      await runtime.update({ page: 2 });
+      const writes = Promise.all([
+        runtime.remove("price"),
+        runtime.update({ price: { min: 1, max: 2 } }),
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      await writes;
+      expect(adapter.current()).toBe("page=2&price.min=1&price.max=2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats equal tuples, objects, and JSON values as unchanged", async () => {
+    const view = encodeURIComponent('{"columns":["a","b"],"mode":"list"}');
+    const { runtime } = setupCatalog(`?price.min=1&range=1&range=9&view=${view}`);
+    const result = await runtime.update({
+      price: { min: 1, max: undefined },
+      range: [1, 9],
+      view: { mode: "list", columns: ["a", "b"] },
+    });
+    expect(result.outcome).toBe("unchanged");
+  });
+
+  it("lets a transaction replace an object and keeps an equal copy untouched", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = createMemoryQueryAdapter({ initial: "?price.min=1&page=2" });
+      const runtime = createQueryRuntime({ model: catalog, adapter, throttle: 100 });
+      await runtime.update({ page: 3 });
+      const writes = Promise.all([
+        runtime.remove("price"),
+        runtime.transaction((draft) => {
+          draft.price = { ...draft.price };
+          draft.page = 4;
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      await writes;
+      expect(adapter.current()).toBe("page=4");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses to mutate a decoded object inside a transaction", async () => {
+    const { runtime } = setupCatalog("?price.min=1");
+    await expect(
+      runtime.transaction((draft) => {
+        (draft.price as { min: number | undefined }).min = 2;
+      }),
+    ).rejects.toThrow(TypeError);
+  });
+});

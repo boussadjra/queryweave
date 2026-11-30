@@ -145,3 +145,17 @@ describe("createQueryUrl", () => {
     expect(url.search).toBe("?search=vue&page=2&tags=a&tags=b");
   });
 });
+
+describe("createQueryUrl with objects", () => {
+  it("manages each field key and preserves undeclared dotted keys", () => {
+    const priced = defineQueryModel({
+      price: param.object({ min: param.integer().optional(), max: param.integer().optional() }),
+    });
+    const url = createQueryUrl(
+      "https://example.test/products?price.min=1&price.currency=EUR&price=5",
+      priced,
+      { price: { min: 10, max: 50 } },
+    );
+    expect(url.search).toBe("?price.min=10&price.max=50&price.currency=EUR&price=5");
+  });
+});

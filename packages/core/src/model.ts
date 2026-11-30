@@ -1,9 +1,15 @@
 import type { QueryCodec, QueryDecodeContext, QueryEncodeContext } from "./codec";
 import { createQueryIssue, type QueryIssue } from "./issues";
-import type { QueryParam, QueryParamBase } from "./param";
+import {
+  decodeParam,
+  decodeParamAsync,
+  encodeParam,
+  paramQueryKeys,
+  type QueryKeySource,
+  type QueryParamBase,
+} from "./param";
 import {
   normalizeQueryEntries,
-  selectQueryValues,
   type QueryEntry,
   type QueryInput,
   type QueryOutput,
@@ -36,7 +42,7 @@ export type QueryModelDefaults<TDefs extends QueryParamDefinitions> = {
     : TKey]: QueryParamValue<TDefs[TKey]>;
 };
 
-/** Managed external keys of a model. */
+/** Keys of a model's typed state. An object's query keys are listed by `queryKeys()`. */
 export type QueryModelKey<TDefs extends QueryParamDefinitions> = Extract<keyof TDefs, string>;
 
 /** A partial typed patch. Absent keys are left untouched. */
@@ -61,7 +67,13 @@ export interface QueryModelOptions<TDefs extends QueryParamDefinitions> {
 export interface QueryModel<TDefs extends QueryParamDefinitions> {
   readonly name: string | undefined;
   readonly params: Readonly<TDefs>;
+  /** The keys of the typed state, in definition order. */
   keys(): readonly QueryModelKey<TDefs>[];
+  /**
+   * The query keys the model manages, expanded through objects (`price.min`, `price.max`), or
+   * the ones a single state key owns. Every other query key is unmanaged.
+   */
+  queryKeys(key?: QueryModelKey<TDefs>): readonly string[];
   defaults(): QueryModelDefaults<TDefs>;
   decode(input: QueryInput): DecodeResult<QueryModelValues<TDefs>>;
   decodeAsync(input: QueryInput): Promise<DecodeResult<QueryModelValues<TDefs>>>;
@@ -72,7 +84,6 @@ export interface QueryModel<TDefs extends QueryParamDefinitions> {
 /** Issue key used for model-level validation problems. */
 export const modelIssueKey = "$";
 
-type LooseParam = QueryParam<unknown>;
 type LooseRefinement = QueryRefinement<unknown, unknown>;
 
 interface MergedDecode {
@@ -88,10 +99,6 @@ function decodeContext(key: string): QueryDecodeContext {
 
 function encodeContext(key: string): QueryEncodeContext {
   return { key, path: [key] };
-}
-
-function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 function mergeResults(
@@ -163,14 +170,16 @@ const asyncRequiredModelIssue: QueryIssue = createQueryIssue({
  * Compose named parameters into one typed, portable query model.
  *
  * Keys keep their definition order in canonical output, with one JavaScript caveat: a key that
- * is a canonical numeric string (`"2"`) is enumerated before every other key.
+ * is a canonical numeric string (`"2"`) is enumerated before every other key. An object writes
+ * its fields in place, in field order. Two definitions that would own the same query key, such
+ * as an object `price` beside a parameter named `price.min`, are rejected.
  */
 export function defineQueryModel<TDefs extends QueryParamDefinitions>(
   definitions: TDefs,
   options: QueryModelOptions<TDefs> = {},
 ): QueryModel<TDefs> {
   const keys = Object.keys(definitions);
-  const params = definitions as unknown as Readonly<Record<string, LooseParam>>;
+  const params = definitions as unknown as Readonly<Record<string, QueryParamBase>>;
   const refinements = (options.refine ?? []) as readonly LooseRefinement[];
 
   for (const key of keys) {
@@ -184,13 +193,41 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
     }
   }
 
-  const readValues = (input: QueryInput): Map<string, readonly string[]> => {
-    const entries = normalizeQueryEntries(input);
-    const grouped = new Map<string, readonly string[]>();
-    for (const key of keys) {
-      grouped.set(key, selectQueryValues(entries, key));
+  const ownedKeys = new Map<string, readonly string[]>();
+  const owners = new Map<string, string>();
+  for (const key of keys) {
+    const definition = params[key];
+    const owned = definition === undefined ? [] : paramQueryKeys(definition, key);
+    for (const queryKey of owned) {
+      const owner = owners.get(queryKey);
+      if (owner !== undefined) {
+        throw new TypeError(
+          `The query key "${queryKey}" is claimed by both "${owner}" and "${key}".`,
+        );
+      }
+      owners.set(queryKey, key);
     }
-    return grouped;
+    ownedKeys.set(key, owned);
+  }
+  const allQueryKeys = [...owners.keys()];
+
+  const queryKeys = (key?: string): readonly string[] =>
+    key === undefined ? allQueryKeys : (ownedKeys.get(key) ?? []);
+
+  const readValues = (input: QueryInput): QueryKeySource => {
+    const grouped = new Map<string, string[]>();
+    for (const [key, value] of normalizeQueryEntries(input)) {
+      if (!owners.has(key)) {
+        continue;
+      }
+      const values = grouped.get(key);
+      if (values === undefined) {
+        grouped.set(key, [value]);
+      } else {
+        values.push(value);
+      }
+    }
+    return (queryKey) => grouped.get(queryKey) ?? [];
   };
 
   const finish = (
@@ -217,7 +254,7 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
         continue;
       }
       if (definition.presence === "default") {
-        values[key] = definition.defaultValue;
+        values[key] = (definition as { readonly defaultValue?: unknown }).defaultValue;
       } else if (definition.presence === "optional") {
         values[key] = undefined;
       }
@@ -234,32 +271,20 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
       if (definition === undefined) {
         continue;
       }
-      const context = encodeContext(key);
-      const encoded = definition.codec.encode(source[key], context);
-
-      if (definition.presence === "default") {
-        const encodedDefault = definition.codec.encode(definition.defaultValue, context);
-        if (stringArraysEqual(encoded, encodedDefault)) {
-          continue;
-        }
-      }
-
-      for (const item of encoded) {
-        entries.push([key, item]);
-      }
+      encodeParam(definition, source[key], key, encodeContext(key), entries);
     }
 
     return entries;
   };
 
   const decode = (input: QueryInput): DecodeResult<QueryModelValues<TDefs>> => {
-    const grouped = readValues(input);
+    const source = readValues(input);
     const results = keys.map((key) => {
       const definition = params[key];
       if (definition === undefined) {
         return { ok: true, value: undefined, issues: [] } satisfies QueryValueResult<unknown>;
       }
-      return definition.codec.decode(grouped.get(key) ?? [], decodeContext(key));
+      return decodeParam(definition, source, key, decodeContext(key));
     });
 
     const merged = mergeResults(keys, results);
@@ -298,18 +323,14 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
   };
 
   const decodeAsync = async (input: QueryInput): Promise<DecodeResult<QueryModelValues<TDefs>>> => {
-    const grouped = readValues(input);
+    const source = readValues(input);
     const results = await Promise.all(
       keys.map(async (key) => {
         const definition = params[key];
         if (definition === undefined) {
           return { ok: true, value: undefined, issues: [] } satisfies QueryValueResult<unknown>;
         }
-        const values = grouped.get(key) ?? [];
-        const context = decodeContext(key);
-        return definition.codec.decodeAsync === undefined
-          ? definition.codec.decode(values, context)
-          : definition.codec.decodeAsync(values, context);
+        return decodeParamAsync(definition, source, key, decodeContext(key));
       }),
     );
 
@@ -353,6 +374,7 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
     name: options.name,
     params: definitions,
     keys: () => keys as unknown as readonly QueryModelKey<TDefs>[],
+    queryKeys,
     defaults,
     decode,
     decodeAsync,

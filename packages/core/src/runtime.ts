@@ -138,7 +138,7 @@ export interface QueryRuntime<TDefs extends QueryParamDefinitions> {
   ): Promise<QueryTransitionResult<QueryModelValues<TDefs>>>;
   /**
    * Mutate a private draft and commit it once. The draft is a shallow copy: replace nested
-   * objects rather than mutating them. The mutator must not start another transition on the same
+   * objects rather than mutating them; decoded objects and JSON values are frozen. The mutator must not start another transition on the same
    * runtime, because it holds the transition queue while it runs.
    */
   transaction(
@@ -194,24 +194,39 @@ function cloneValues<TValues extends object>(values: TValues): TValues {
   return clone as TValues;
 }
 
-function sameItem(left: unknown, right: unknown): boolean {
-  return (
-    Object.is(left, right) ||
-    (left instanceof Date && right instanceof Date && Object.is(left.getTime(), right.getTime()))
-  );
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
-/** Whether a mutator left a value alone; a copied list or date counts as untouched while equal. */
+/**
+ * Whether a mutator left a value alone. Dates compare by time, and lists, tuples, objects, and
+ * JSON values by content, so an equal copy counts as untouched.
+ */
 function sameValue(left: unknown, right: unknown): boolean {
-  if (sameItem(left, right)) {
+  if (Object.is(left, right)) {
     return true;
   }
-  return (
-    Array.isArray(left) &&
-    Array.isArray(right) &&
-    left.length === right.length &&
-    left.every((item: unknown, index) => sameItem(item, right[index]))
-  );
+  if (left instanceof Date && right instanceof Date) {
+    return Object.is(left.getTime(), right.getTime());
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length &&
+      left.every((item: unknown, index) => sameValue(item, right[index]))
+    );
+  }
+  if (isRecord(left) && isRecord(right)) {
+    const keys = Object.keys(left);
+    return (
+      keys.length === Object.keys(right).length &&
+      keys.every((key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]))
+    );
+  }
+  return false;
 }
 
 function navigationResult(value: QueryNavigationResult | void): QueryNavigationResult {
@@ -237,7 +252,9 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
     );
   }
   const listeners = new Set<QuerySnapshotListener<Values>>();
-  const managedKeys: ReadonlySet<string> = new Set(model.keys());
+  const managedKeys: ReadonlySet<string> = new Set(model.queryKeys());
+  /** The query keys a state key owns: one, or each field key of an object. */
+  const ownedBy = (key: string): readonly string[] => model.queryKeys(key as QueryModelKey<TDefs>);
 
   let unsubscribeAdapter: (() => void) | undefined;
   let disposed = false;
@@ -564,7 +581,9 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
     update: async (patch, options_) =>
       transition((current, omitted) => {
         for (const key of Object.keys(patch)) {
-          omitted.delete(key);
+          for (const queryKey of ownedBy(key)) {
+            omitted.delete(queryKey);
+          }
         }
         return { ...current, ...patch };
       }, options_),
@@ -576,7 +595,9 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
     remove: async (keys, options_) =>
       transition((current, omitted) => {
         for (const key of toKeyList(keys)) {
-          omitted.add(key);
+          for (const queryKey of ownedBy(key)) {
+            omitted.add(queryKey);
+          }
         }
         return current;
       }, options_),
@@ -587,7 +608,9 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
         const next = { ...current } as Record<string, unknown>;
         for (const key of target) {
           next[key] = defaults[key];
-          omitted.delete(key);
+          for (const queryKey of ownedBy(key)) {
+            omitted.delete(queryKey);
+          }
         }
         return next as Values;
       }, options_),
@@ -599,7 +622,9 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
         const after = draft as Record<string, unknown>;
         for (const key of model.keys()) {
           if (!sameValue(before[key], after[key])) {
-            omitted.delete(key);
+            for (const queryKey of ownedBy(key)) {
+              omitted.delete(queryKey);
+            }
           }
         }
         return draft;

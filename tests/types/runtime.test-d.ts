@@ -151,3 +151,28 @@ describe("readonly values", () => {
     binding.values.page = 2;
   });
 });
+
+describe("composed values in transitions", () => {
+  const catalog = defineQueryModel({
+    price: param.object({ min: param.integer().optional(), max: param.integer().optional() }),
+    range: param.tuple([param.integer(), param.integer()]).optional(),
+  });
+  const catalogRuntime = createQueryRuntime({ model: catalog, adapter });
+
+  it("replaces an object as a whole", () => {
+    void catalogRuntime.update({ price: { min: 1, max: undefined }, range: [1, 2] });
+    // @ts-expect-error update replaces the whole object, so every field is given.
+    void catalogRuntime.update({ price: { min: 1 } });
+    // @ts-expect-error a tuple has a fixed length.
+    void catalogRuntime.update({ range: [1] });
+    void catalogRuntime.remove("price");
+  });
+
+  it("keeps decoded objects readonly in a transaction draft", () => {
+    void catalogRuntime.transaction((draft) => {
+      draft.price = { min: 2, max: draft.price.max };
+      // @ts-expect-error decoded objects are frozen; replace them instead.
+      draft.price.min = 3;
+    });
+  });
+});
