@@ -29,10 +29,13 @@ export {
   dateParam,
   datetimeParam,
   integerParam,
+  jsonParam,
   listParam,
   numberParam,
+  objectParam,
   param,
   textParam,
+  tupleParam,
 } from "./param";
 export type {
   BooleanParamOptions,
@@ -42,12 +45,18 @@ export type {
   IntegerParamOptions,
   ListParamOptions,
   NumberParamOptions,
+  QueryJsonValue,
+  QueryObjectParamBuilder,
+  QueryObjectPresence,
+  QueryObjectValue,
   QueryParam,
   QueryParamBase,
   QueryParamBuilder,
   QueryParamFactory,
+  QueryParamFields,
   QueryParamKind,
   QueryParamPresence,
+  QueryTupleValue,
   TextParamOptions,
 } from "./param";
 export {

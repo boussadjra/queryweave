@@ -1,6 +1,6 @@
 ---
 title: Parameters
-description: Define typed query parameters with QueryWeave's param factory, including numbers, dates, lists, defaults, optional values, and refinements.
+description: Define typed query parameters with QueryWeave's param factory, including numbers, dates, lists, tuples, objects, JSON, defaults, optional values, and refinements.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -11,7 +11,7 @@ narrowed with a small builder.
 
 ## The families
 
-`@queryweave/core` implements nine:
+`@queryweave/core` implements twelve:
 
 ```ts
 import { param } from "@queryweave/core";
@@ -24,13 +24,16 @@ param.choice(["name", "created_at"]);
 param.date({ max, min });
 param.datetime({ max, min });
 param.list(param.text(), { maxItems, minItems });
+param.tuple([param.integer(), param.integer()]);
+param.object({ min: param.integer().optional(), max: param.integer().optional() });
+param.json();
 param.custom(codec, { consumesMultipleValues, kind });
 ```
 
-Tuples, objects, and JSON go through `param.custom` for now. Their URL spellings are already
-decided in
-[ADR 0011](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0011-codec-composition.md),
-and the families are [planned](/project/roadmap/).
+Each family is also exported on its own — `textParam`, `tupleParam`, `objectParam`, `jsonParam`,
+and so on — so a bundler keeps only the ones you import. The URL spellings of dates, tuples,
+objects, and JSON are fixed by
+[ADR 0011](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0011-codec-composition.md).
 
 ### text
 
@@ -168,13 +171,123 @@ A list consumes every value stored under its key, so `?tag=a&tag=b` decodes to `
 item is decoded by the item parameter's codec, and item issues carry the index in their `path`.
 
 An empty list has one spelling: a single empty value. `products.encode({ category: [] })` writes
-`category=` when `[]` is not the declared default, and `?category=` decodes to `[]` with no issue.
+`category=` when `[]` is not the declared default, and `?category=` decodes to `[]` with no issue
+when the list's length constraints allow it. With `minItems: 1`, it reports `out_of_range` and uses
+the normal recovery rule. An empty default with that constraint throws at construction.
 That is what lets a required list hold nothing, an optional list tell "absent" from "cleared", and
 a list whose default is non-empty be emptied. An empty entry beside real values — `?tag=a&tag=` —
 is dropped and reported as `empty`.
 
-Two shapes have no representation in a query string and throw at construction: a list of lists,
-and `.nullable()` on a list.
+Some shapes have no representation in a query string and throw at construction: a list of lists
+or of tuples, a list of objects, and `.nullable()` on a list. A list of objects is what
+[`param.json()`](#json) is for.
+
+### tuple
+
+A fixed number of values, each with its own type, such as a price range:
+
+```ts {2,5-6,8}
+const products = defineQueryModel({
+  range: param.tuple([param.integer({ min: 0 }), param.integer({ min: 0 })]).default([0, 1000]),
+});
+
+const result = products.decode("?range=10&range=50");
+if (result.ok) result.value.range; // [10, 50]
+
+products.encode({ range: [20, 80] }); // [["range", "20"], ["range", "80"]]
+```
+
+A tuple is written as repeated values of its key, one per position, in order. No delimiter is
+involved, so a text position can hold anything, commas included. The value type is a readonly
+tuple, here `readonly [number, number]`.
+
+Each position decodes through its own parameter, with that parameter's rules, and an issue names
+the position in its `path`: `["range", 1]`. Too few values reports `missing` for each absent
+position; too many reports `unexpected_multiple_values` and drops the extras. A tuple is one value:
+when any position fails, the whole tuple recovers to its default or to `undefined`, and every
+failure is reported.
+
+Positions are always present, so `.optional()` and `.default()` on a position throw at
+construction. Use [`param.object()`](#object) for a shape whose parts can be absent. A position
+can be `.nullable()`, which reads an empty value as `null`. A list, a tuple, or an object cannot be
+a position, and a tuple cannot be a list item, because repeated values could not be assigned to
+positions.
+
+### object
+
+Several related values under one model key. Each field is an ordinary parameter with its own key,
+the object's key and the field name joined with a dot:
+
+```ts {2-5,8-9,11}
+const products = defineQueryModel({
+  price: param.object({
+    min: param.integer().optional(),
+    max: param.integer().optional(),
+  }),
+});
+
+const result = products.decode("?price.min=10&price.max=50");
+if (result.ok) result.value.price; // { min: 10, max: 50 }
+
+products.encode({ price: { min: 20, max: undefined } }); // [["price.min", "20"]]
+```
+
+The dot stays readable in the address bar: `?price.min=10&price.max=50`. Fields keep their own
+presence, default, and empty-value rule, so an object writes each field in place, in field order,
+and leaves out each one equal to its own default. An object whose fields are all at their defaults
+writes nothing.
+
+A field may be a list, a tuple, or another object, which is how nesting works:
+`?filter.price.min=10` is field `min` of field `price` of `filter`. Issues use the object's model
+key and continue the path, so a bad `filter.price.min` reports
+`{ key: "filter", path: ["filter", "price", "min"] }`.
+
+Presence belongs to the fields. When none of the object's keys is present, each field decodes by
+its own presence: defaults fill in, optional fields are `undefined`, and each required field
+reports `missing`. An object whose fields all have a default or are optional has the record of
+those defaults as its own default, and appears in `defaults()`. `.optional()` makes the whole
+object `undefined` while none of its keys is present. `.default()` and `.nullable()` are not
+offered.
+
+The model owns exactly the declared field keys. `price.currency` above is not a field, so it is an
+unmanaged key that transitions preserve, like `utm_source`. `model.queryKeys()` lists the keys a
+model owns, and `model.queryKeys("price")` the ones a single key owns. A field name cannot be empty,
+contain a `.`, or be `$`, and `defineQueryModel` rejects two definitions that claim the same query
+key, such as an object `price` beside a parameter named `price.min`.
+
+Decoded objects are frozen. To change one, pass a whole new object: `update({ price: { min: 20,
+max: 50 } })` replaces `price`, and in a transaction you assign `draft.price` rather than a field of
+it. An object cannot sit inside a list or a tuple.
+
+### json
+
+Any value JSON can represent, in one query value. Reach for it only when the other families cannot
+express the shape, such as a list of objects, because nobody can read the result in a URL:
+
+```ts {2,5}
+const table = defineQueryModel({
+  view: param.json().optional(),
+});
+
+table.encode({ view: { sort: "name", columns: ["name", "price"] } });
+// [["view", '{"columns":["name","price"],"sort":"name"}']]
+```
+
+That entry is written `view=%7B%22columns%22%3A%5B%22name%22%2C%22price%22%5D%2C%22sort%22%3A%22name%22%7D`.
+Object keys are sorted and there is no whitespace, so equal values produce the same URL, which
+default omission and the `unchanged` transition outcome depend on. Malformed JSON is `invalid`, and so
+is a number too large to write back, such as `1e400`. Decoded arrays and objects are frozen.
+
+The value type is `QueryJsonValue`: `null`, a boolean, a finite number, a string, or an array or
+plain object of `QueryJsonValue`. Narrow it with a [refinement](#refinement). A type alias whose
+shape is JSON needs no `encode`; an `interface`, which TypeScript does not treat as a plain-object
+type, needs an identity `encode`, and so does anything else, such as a `Map`. Like every
+refinement, it never receives `null`: `?view=null` decodes to `null` without running it, so the
+refined type keeps `| null`.
+
+Encoding throws for what JSON cannot represent without loss — `undefined`, a function, a symbol, a
+`bigint`, a non-finite number, a `Date`, any object that is not a plain object or an array, and a
+circular structure — which rejects the transition.
 
 ### custom
 
@@ -305,6 +418,8 @@ validators with asynchronous schemas participate, and a [runtime](/runtime/) tur
   `.nullable()` (decodes to `null`) or `text({ allowEmpty: true })` (decodes to `""`).
 - **`undefined` at encode time**: emits nothing, so the key is absent from the URL.
 - **`null` at encode time**: emits an empty value if the parameter is nullable, nothing otherwise.
+- **Shapes a URL cannot hold** — a list of lists, tuples, or objects; a tuple inside a tuple; an
+  optional or defaulted tuple position; an object with no fields — throw at construction.
 - **Inverted bounds** — `min` above `max`, `minLength` above `maxLength`, `minItems` above
   `maxItems` — throw at construction. So does a date bound that is not a real `YYYY-MM-DD` date,
   and a `datetime` bound that is an invalid `Date`.

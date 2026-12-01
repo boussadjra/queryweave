@@ -296,3 +296,43 @@ and none changing a URL the previous one wrote.
 The maintainer confirmed on 2026-09-24 the four choices that fix a URL shape before any code was
 written: `param.date()` decodes to a string, objects use dotted keys, the instant family is named
 `datetime`, and `param.json()` ships.
+
+## Implementation notes
+
+Added on 2026-11-30, when the tuple, JSON, and object families were built. Each note settles a
+point the decision above left open; none changes a URL spelling.
+
+- **Tuple positions are required.** The decision forbids optional positions; a defaulted position
+  is rejected too, because a missing position is `missing` and a failing one recovers the whole
+  tuple, so a position's own default could never apply. Both are type errors as well as
+  construction errors. A position may be `.nullable()`, which reads an empty value as `null`.
+- **A tuple has at least one position, and an object at least one field.** An empty object would
+  own no query key, so it could never be present.
+- **Too many tuple values** report one `unexpected_multiple_values` issue whose `path` names the
+  first extra position and whose `input` holds the dropped values.
+- **An object's presence follows its fields.** With a required field it is `"required"` and has no
+  default; otherwise it is `"default"` and its `defaultValue` is the frozen record of the field
+  defaults, so it appears in `model.defaults()` and `reset()` restores it. Exposed as the
+  `QueryObjectPresence` type.
+- **Composed value types are readonly.** A tuple is `readonly [A, B]`, an object
+  `{ readonly min: … }`, and `QueryJsonValue` uses readonly arrays and records, matching lists and
+  the frozen values at runtime. A mutable value still assigns to them.
+- **`param.object` returns `QueryObjectParamBuilder`**, which has `fields`, `describe`,
+  `optional`, and `refine`, and no `default` or `nullable`; at runtime those two throw.
+  Refinements receive the assembled object, and a transform's `encode` returns the object the
+  fields are written from.
+- **An object's own `codec` cannot read one key.** Its `decode` reports `invalid` and its `encode`
+  throws, each saying to go through a model, which reads the fields through `fields`. Only
+  `param.object` sets `fields`: `defineQueryModel` rejects a hand-written `QueryParamBase` that
+  carries one, so a model without objects does not retain the object machinery.
+- **Messages name the query key.** An issue on a field keeps the object's model key in `key`, as
+  decided, and its message names the dotted key, such as `"price.min" is required but was absent.`
+- **Refinements never receive `null` or `undefined`, even from a codec.** `param.json()` decodes
+  `null`, and `QueryJsonValue` keeps `null` outside what a refinement receives, so a decoded
+  `null` or `undefined` now skips refinements, for every family. A refined JSON parameter's type
+  therefore keeps `| null`.
+- **JSON decoding** copies the parsed value into frozen arrays and plain objects whose keys are in
+  code-unit order, normalizes `-0` to `0`, and reports a number that parses to an infinity, such as
+  `1e400`, as `invalid`. Encoding also throws for a circular structure.
+- **Phases two and three landed together.** They change no URL the date families write, so
+  shipping them in one release keeps each phase's guarantees.

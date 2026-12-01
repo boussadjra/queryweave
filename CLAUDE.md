@@ -75,9 +75,14 @@ them fails the build rather than review.
   empty list encodes as one empty value. A `Date` default is copied, and every read of it returns
   a new `Date`.
 - `param.date()` keeps a `YYYY-MM-DD` string, never a `Date`. `param.datetime()` is a `Date`
-  written in UTC with `Z`; input without an offset is `invalid`. ADR 0011 also fixes the URL
-  spellings of families not built yet: tuples as repeated values, objects as dotted field keys,
-  JSON with sorted keys. Do not ship another spelling for them.
+  written in UTC with `Z`; input without an offset is `invalid`. ADR 0011 fixes the other
+  spellings too: `param.tuple()` as repeated values, `param.object()` as dotted field keys
+  (`price.min`), `param.json()` with sorted keys. Do not ship another spelling for them.
+- An object spans several query keys, so the model decodes and encodes it through `fields`
+  (`decodeParam`, `encodeParam` in `param.ts`); its own single-key codec only reports that.
+  `model.keys()` is the typed state; `model.queryKeys()` is what the URL owns, and the runtime,
+  `createQueryUrl`, `remove`, and `reset` use it. Decoded objects and JSON values are frozen.
+- Refinements never run on `null` or `undefined`, even when a codec decodes one (JSON `null`).
 - Unmanaged query keys are preserved by the runtime, never by `model.encode`.
 - Vue `values`, `status`, and `issues` are plain properties, not refs, so templates read them
   directly. Watching them needs a getter: `watch(() => filters.status, ...)`.
@@ -120,7 +125,7 @@ provisional; breaking changes ship in minor versions with an ADR and a changeset
 `apps/docs/src/content/docs/project/upgrading.mdx`. ADR 0009 settled transition outcomes,
 serialized transitions, pending decodes, and refinement inverses ahead of a beta; ADR 0010 added
 throttled writes and cancellation on the transition queue. A debounce and supersede semantics are
-deliberately absent. ADR 0011 settled codec composition; the date families are built, and tuples,
-JSON, and objects follow in that order. Do not claim production readiness in documentation. The
+deliberately absent. ADR 0011 settled codec composition, and all of it is built: dates, tuples,
+JSON, and objects with nesting. Do not claim production readiness in documentation. The
 GitHub repository has been public since 2026-09-22; `0.1.0-beta.4` is the first release with
 provenance attestations, and earlier ones have none.

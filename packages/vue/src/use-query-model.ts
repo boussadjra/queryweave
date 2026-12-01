@@ -23,6 +23,7 @@ import {
   reactive,
   readonly,
   shallowRef,
+  toRaw,
   type WritableComputedRef,
 } from "vue";
 
@@ -109,24 +110,41 @@ function resolveAdapter<TDefs extends QueryParamDefinitions>(
   );
 }
 
-function sameItem(left: unknown, right: unknown): boolean {
-  return (
-    Object.is(left, right) ||
-    (left instanceof Date && right instanceof Date && Object.is(left.getTime(), right.getTime()))
-  );
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
-/** Reassigning an equal array or date would wake every watcher of that key for nothing. */
+/**
+ * Reassigning an equal value would wake every watcher of that key for nothing. Dates compare by
+ * time, and lists, tuples, objects, and JSON values by content.
+ */
 function sameValue(left: unknown, right: unknown): boolean {
-  if (sameItem(left, right)) {
+  const rawLeft: unknown = toRaw(left);
+  const rawRight: unknown = toRaw(right);
+  if (Object.is(rawLeft, rawRight)) {
     return true;
   }
-  return (
-    Array.isArray(left) &&
-    Array.isArray(right) &&
-    left.length === right.length &&
-    left.every((item: unknown, index) => sameItem(item, right[index]))
-  );
+  if (rawLeft instanceof Date && rawRight instanceof Date) {
+    return Object.is(rawLeft.getTime(), rawRight.getTime());
+  }
+  if (Array.isArray(rawLeft) && Array.isArray(rawRight)) {
+    return (
+      rawLeft.length === rawRight.length &&
+      rawLeft.every((item: unknown, index) => sameValue(item, rawRight[index]))
+    );
+  }
+  if (isRecord(rawLeft) && isRecord(rawRight)) {
+    const keys = Object.keys(rawLeft);
+    return (
+      keys.length === Object.keys(rawRight).length &&
+      keys.every((key) => Object.hasOwn(rawRight, key) && sameValue(rawLeft[key], rawRight[key]))
+    );
+  }
+  return false;
 }
 
 /**
@@ -161,10 +179,22 @@ export function useQueryModel<TDefs extends QueryParamDefinitions>(
     const target = state as Record<string, unknown>;
     for (const key of model.keys()) {
       // An invalid snapshot omits a failed required key; the binding must not keep a stale value.
-      if (!(key in next)) {
+      // Presence is an own property: `toString` and `__proto__` are inherited by every object.
+      if (!Object.hasOwn(next, key)) {
         delete target[key];
       } else if (!sameValue(target[key], next[key])) {
-        target[key] = next[key];
+        // Assigning `__proto__` would reach Object.prototype's accessor and change the prototype,
+        // so it is defined as an own property. Vue never tracks that name, so it is not reactive.
+        if (key === "__proto__") {
+          Object.defineProperty(target, key, {
+            configurable: true,
+            enumerable: true,
+            value: next[key],
+            writable: true,
+          });
+        } else {
+          target[key] = next[key];
+        }
       }
     }
     issuesRef.value = snapshot.issues;

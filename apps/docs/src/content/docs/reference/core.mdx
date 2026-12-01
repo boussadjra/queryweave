@@ -17,7 +17,8 @@ function defineQueryModel<TDefs extends QueryParamDefinitions>(
 ```
 
 Composes named parameters into one model. Throws a `TypeError` if a key is the empty string or
-`$`, the reserved `modelIssueKey`.
+`$`, the reserved `modelIssueKey`, or if two definitions claim the same query key, such as an
+object `price` beside a parameter named `price.min`.
 
 `options.name` labels the model for diagnostics. `options.refine` takes refinements that run after
 every parameter decodes, reporting under `modelIssueKey`.
@@ -28,12 +29,18 @@ every parameter decodes, reporting under `modelIssueKey`.
 | -------------------- | ------------------------------- | ------------------------------------------------------------- |
 | `name`               | `string \| undefined`           | Diagnostics only                                              |
 | `params`             | `Readonly<TDefs>`               | The definitions, for introspection                            |
-| `keys()`             | `readonly string[]`             | Managed keys, in definition order                             |
+| `keys()`             | `readonly string[]`             | Keys of the typed state, in definition order                  |
+| `queryKeys(key?)`    | `readonly string[]`             | Query keys the model manages, expanded through objects        |
 | `defaults()`         | `QueryModelDefaults<TDefs>`     | Only parameters that have a default; required keys absent     |
 | `decode(input)`      | `DecodeResult<Values>`          | Never throws; a throwing codec or refinement becomes an issue |
 | `decodeAsync(input)` | `Promise<DecodeResult<Values>>` | Required when validation is asynchronous; never rejects       |
 | `encode(values)`     | `QueryOutput`                   | Canonical; omits defaults; managed keys only                  |
 | `normalize(input)`   | `QueryOutput`                   | `decode` then `encode`, recovering on failure                 |
+
+`keys()` and `queryKeys()` differ only for objects: a model with an object `price` whose fields are
+`min` and `max` has the state key `price` and the query keys `price.min` and `price.max`.
+`queryKeys("price")` returns the query keys one state key owns, and `[]` for a key the model does
+not have. Runtimes and `createQueryUrl` preserve every query key outside `queryKeys()`.
 
 ### `modelIssueKey`
 
@@ -59,9 +66,12 @@ param.custom<T>(codec: QueryCodec<T>, options?: CustomParamOptions): QueryParamB
 param.date(options?: DateParamOptions): QueryParamBuilder<string, "required">;
 param.datetime(options?: DatetimeParamOptions): QueryParamBuilder<Date, "required">;
 param.integer(options?: IntegerParamOptions): QueryParamBuilder<number, "required">;
+param.json(): QueryParamBuilder<QueryJsonValue, "required">;
 param.list<T>(item: QueryParam<T>, options?: ListParamOptions): QueryParamBuilder<readonly T[], "required">;
 param.number(options?: NumberParamOptions): QueryParamBuilder<number, "required">;
+param.object<const F extends QueryParamFields>(fields: F): QueryObjectParamBuilder<QueryObjectValue<F>, QueryObjectPresence<F>>;
 param.text(options?: TextParamOptions): QueryParamBuilder<string, "required">;
+param.tuple<const T extends readonly QueryParam<unknown, "required">[]>(items: T): QueryParamBuilder<QueryTupleValue<T>, "required">;
 ```
 
 Options by family:
@@ -88,9 +98,12 @@ customParam<T>(codec: QueryCodec<T>, options?: CustomParamOptions);
 dateParam(options?: DateParamOptions);
 datetimeParam(options?: DatetimeParamOptions);
 integerParam(options?: IntegerParamOptions);
+jsonParam();
 listParam<T>(item: QueryParam<T>, options?: ListParamOptions);
 numberParam(options?: NumberParamOptions);
+objectParam<const F extends QueryParamFields>(fields: F);
 textParam(options?: TextParamOptions);
+tupleParam<const T extends readonly QueryParam<unknown, "required">[]>(items: T);
 ```
 
 Use named constructors when bundle size matters and a model only needs some built-in families. A
@@ -100,12 +113,62 @@ ergonomic form when that distinction is not important.
 Construction validates options: inverted bounds (`min > max`, `minLength > maxLength`,
 `minItems > maxItems`), a `date` bound that is not a real `YYYY-MM-DD` date, a `datetime` bound
 that is an invalid `Date`, an empty or overlapping boolean spelling set, a list whose item consumes
-repeated values, and `nullable()` on a list all throw a `TypeError`.
+repeated values or is an object, `nullable()` on a list or a tuple, a tuple with no positions or
+with a position that is optional, defaulted, a list, a tuple, or an object, and an object with no
+fields or with a field name that is empty, contains a `.`, or is `$` all throw a `TypeError`.
 
 `date` keeps the `YYYY-MM-DD` string it decodes. `datetime` decodes RFC 3339 with `Z` or an
 offset into a `Date` and writes it in UTC, with milliseconds only when they are not zero; a time
 without an offset is `invalid`. Encoding an invalid `Date`, or one outside the years 0001 to 9999,
 throws.
+
+`tuple` writes one repeated value per position; its value is a readonly tuple such as
+`readonly [number, number]`. Too few values reports `missing` per absent position, too many reports
+`unexpected_multiple_values` and drops the extras, and any failing position recovers the whole
+tuple. Encoding a tuple of the wrong length throws.
+
+`json` holds a `QueryJsonValue`, writes it with object keys sorted by code unit and no whitespace,
+and freezes decoded arrays and objects. Encoding a value JSON cannot represent without loss throws.
+
+`object` reads each field from the object's key and the field name joined with a dot
+(`price.min`), recursively for nested objects. Issues use the object's model key with the path
+continued: `{ key: "price", path: ["price", "min"] }`. Decoded objects are frozen.
+
+### Composed-value types
+
+```ts
+type QueryJsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly QueryJsonValue[]
+  | { readonly [key: string]: QueryJsonValue };
+
+type QueryParamFields = Readonly<Record<string, QueryParamBase>>;
+type QueryTupleValue<T extends readonly QueryParamBase[]> = { readonly [I in keyof T]: ValueOf<T[I]> };
+type QueryObjectValue<F extends QueryParamFields> = { readonly [K in keyof F]: ValueOf<F[K]> };
+type QueryObjectPresence<F extends QueryParamFields> = /* "required" if any field is required, else "default" */;
+```
+
+An object whose fields all have a default or are optional has presence `"default"`, and its
+`defaultValue` is the frozen record of the field defaults. One with a required field is
+`"required"` and has no default.
+
+### `QueryObjectParamBuilder`
+
+```ts
+readonly fields: QueryParamFields;
+describe(description: string): QueryObjectParamBuilder<TValue, TPresence>;
+optional(): QueryObjectParamBuilder<TValue | undefined, "optional">;
+refine<TOutput extends Decoded>(refinement: QueryRefinement<Decoded, TOutput>): QueryObjectParamBuilder<TOutput | Absent, TPresence>;
+refine<TOutput>(transform: QueryTransform<Decoded, TOutput>): QueryObjectParamBuilder<TOutput | Absent, TPresence>;
+```
+
+What `param.object` returns. It has no `default()`, because the fields carry the defaults, and no
+`nullable()`. `optional()` makes the object `undefined` while none of its keys is present.
+Refinements receive the assembled object. The object's own `codec` cannot decode one key's values:
+a model reads its fields through `fields`.
 
 ### `QueryParamBuilder`
 
@@ -119,7 +182,8 @@ refine<TOutput>(transform: QueryTransform<Decoded, TOutput>): QueryParamBuilder<
 ```
 
 `Decoded` is `Exclude<TValue, null | undefined>` and `Absent` is `Extract<TValue, null | undefined>`:
-a refinement never receives `null` or `undefined`, and they stay in the value type. The first
+a refinement never receives `null` or `undefined`, and they stay in the value type. That holds
+when a codec decodes one too: `param.json()` decoding `null` skips its refinements. The first
 overload validates or narrows; the second changes the type and therefore needs `encode`.
 
 `default()` returns a `QueryParam`, not a builder, so it must be last in a chain. It throws a
@@ -129,13 +193,14 @@ arrays and plain objects. A `Date` default is copied too, and every read of it â
 
 ### `QueryParam`
 
-`kind`, `presence`, `consumesMultipleValues`, `description`, `codec`, `defaultValue`.
+`kind`, `presence`, `consumesMultipleValues`, `description`, `codec`, `defaultValue`, and, on an
+object, `fields`.
 
 `QueryParamKind` is
-`"boolean" | "choice" | "custom" | "date" | "datetime" | "integer" | "list" | "number" | "text"`.
+`"boolean" | "choice" | "custom" | "date" | "datetime" | "integer" | "json" | "list" | "number" | "object" | "text" | "tuple"`.
 `QueryParamPresence` is `"default" | "optional" | "required"`. `QueryParamBase` is the
-non-generic part of a parameter (`kind`, `presence`, `consumesMultipleValues`, `description`), and
-`QueryParamFactory` is the type of `param`.
+non-generic part of a parameter (`kind`, `presence`, `consumesMultipleValues`, `description`, and
+the optional `fields`), and `QueryParamFactory` is the type of `param`.
 
 ## Codecs
 

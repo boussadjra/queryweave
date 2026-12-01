@@ -22,8 +22,9 @@ await runtime.update({ page: 2 });
 await runtime.update({ page: 3 }, { navigation: "replace" });
 ```
 
-For models that use only some built-in families, import named constructors such as `textParam`,
-`dateParam`, or `listParam` so a bundler can remove unrelated codecs. They have the same behavior
+Twelve parameter families cover text, numbers, booleans, choices, dates, lists, tuples, objects
+with nesting, and JSON. For models that use only some of them, import named constructors such as
+`textParam`, `dateParam`, `tupleParam`, or `objectParam` so a bundler can remove unrelated codecs. They have the same behavior
 and inference as the corresponding `param.*` methods.
 
 The core compiles against ECMAScript library types alone and has no runtime dependencies. It knows

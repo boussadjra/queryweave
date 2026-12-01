@@ -6,13 +6,20 @@ import {
   datetimeParam,
   defineQueryModel,
   integerParam,
+  jsonParam,
   listParam,
   numberParam,
+  objectParam,
   param,
   textParam,
+  tupleParam,
   type QueryCodec,
+  type QueryJsonValue,
+  type QueryModelDefaults,
   type QueryModelValues,
+  type QueryObjectParamBuilder,
   type QueryParamBuilder,
+  type QueryParamKind,
   type QueryRefinement,
   type QueryTransform,
   type QueryValueResult,
@@ -211,5 +218,165 @@ describe("date families", () => {
     };
     // @ts-expect-error a type-changing refinement needs its encode inverse.
     param.date().refine(withoutInverse);
+  });
+});
+
+describe("tuples", () => {
+  it("infers a readonly tuple of each position's value", () => {
+    const range = param.tuple([param.integer(), param.integer()]);
+    expectTypeOf(range).toExtend<QueryParamBuilder<readonly [number, number], "required">>();
+    expectTypeOf(tupleParam([param.text(), param.boolean().nullable()])).toExtend<
+      QueryParamBuilder<readonly [string, boolean | null], "required">
+    >();
+
+    const model = defineQueryModel({
+      range: range.default([0, 100]),
+      pair: param.tuple([param.choice(["a", "b"]), param.date()]).optional(),
+    });
+    type Values = QueryModelValues<(typeof model)["params"]>;
+    expectTypeOf<Values["range"]>().toEqualTypeOf<readonly [number, number]>();
+    expectTypeOf<Values["pair"]>().toEqualTypeOf<readonly ["a" | "b", string] | undefined>();
+  });
+
+  it("checks the default against each position", () => {
+    // @ts-expect-error the second position is an integer.
+    param.tuple([param.integer(), param.integer()]).default([0, "100"]);
+    // @ts-expect-error a tuple has a fixed length.
+    param.tuple([param.integer(), param.integer()]).default([0]);
+  });
+
+  it("accepts only required positions", () => {
+    // @ts-expect-error tuple positions cannot be optional.
+    param.tuple([param.integer().optional()]);
+    // @ts-expect-error tuple positions cannot have a default.
+    param.tuple([param.integer().default(1)]);
+  });
+});
+
+describe("json", () => {
+  type Columns = { columns: string[]; dense: boolean };
+  interface ColumnsInterface {
+    columns: string[];
+  }
+
+  it("holds a QueryJsonValue", () => {
+    expectTypeOf(jsonParam()).toExtend<QueryParamBuilder<QueryJsonValue, "required">>();
+    expectTypeOf(param.json().optional().defaultValue).toEqualTypeOf<QueryJsonValue | undefined>();
+    param.json().default({ columns: ["name"], page: 1, nested: [null, true] });
+    // @ts-expect-error a Date is not a JSON value.
+    param.json().default(new Date());
+    // @ts-expect-error undefined is not a JSON value inside an object.
+    param.json().default({ a: undefined as string | undefined });
+  });
+
+  it("narrows to a JSON-shaped type alias without an inverse, keeping a top-level null", () => {
+    const narrowed = param.json().refine<Columns>({
+      refine: (value) =>
+        typeof value === "object" && !Array.isArray(value)
+          ? { ok: true, value: value as Columns }
+          : { ok: false, issues: [] },
+    });
+    expectTypeOf(narrowed.defaultValue).toEqualTypeOf<Columns | null | undefined>();
+  });
+
+  it("needs an inverse for an interface or a non-JSON type", () => {
+    const toInterface: QueryRefinement<Exclude<QueryJsonValue, null>, ColumnsInterface> = {
+      refine: (value) => ({ ok: true, value: value as unknown as ColumnsInterface }),
+    };
+    // @ts-expect-error an interface has no index signature, so it is not a QueryJsonValue.
+    param.json().refine(toInterface);
+    const identity: QueryTransform<Exclude<QueryJsonValue, null>, ColumnsInterface> = {
+      refine: (value) => ({ ok: true, value: value as unknown as ColumnsInterface }),
+      encode: (value) => ({ columns: value.columns }),
+    };
+    expectTypeOf(param.json().refine(identity).defaultValue).toEqualTypeOf<
+      ColumnsInterface | null | undefined
+    >();
+
+    const toMap: QueryRefinement<Exclude<QueryJsonValue, null>, Map<string, unknown>> = {
+      refine: () => ({ ok: true, value: new Map() }),
+    };
+    // @ts-expect-error a Map needs an encode inverse back to JSON.
+    param.json().refine(toMap);
+  });
+});
+
+describe("objects", () => {
+  it("infers a readonly record of field values", () => {
+    const price = param.object({
+      min: param.integer().optional(),
+      max: param.integer().optional(),
+    });
+    expectTypeOf(price).toExtend<
+      QueryObjectParamBuilder<
+        { readonly min: number | undefined; readonly max: number | undefined },
+        "default"
+      >
+    >();
+
+    const model = defineQueryModel({
+      price,
+      size: objectParam({ width: param.integer(), height: param.integer().default(1) }),
+      filter: param
+        .object({
+          price: param.object({ min: param.integer().optional() }),
+          tags: param.list(param.text()).default([]),
+        })
+        .optional(),
+    });
+    type Values = QueryModelValues<(typeof model)["params"]>;
+    expectTypeOf<Values["price"]>().toEqualTypeOf<{
+      readonly min: number | undefined;
+      readonly max: number | undefined;
+    }>();
+    expectTypeOf<Values["size"]>().toEqualTypeOf<{
+      readonly width: number;
+      readonly height: number;
+    }>();
+    expectTypeOf<Values["filter"]>().toEqualTypeOf<
+      | {
+          readonly price: { readonly min: number | undefined };
+          readonly tags: readonly string[];
+        }
+      | undefined
+    >();
+
+    type Defaults = QueryModelDefaults<(typeof model)["params"]>;
+    expectTypeOf<keyof Defaults>().toEqualTypeOf<"price" | "filter">();
+    expectTypeOf(model.queryKeys("price")).toEqualTypeOf<readonly string[]>();
+  });
+
+  it("is required while any field is required", () => {
+    expectTypeOf(param.object({ a: param.text() }).presence).toEqualTypeOf<"required">();
+    expectTypeOf(
+      param.object({ a: param.text().default("x") }).presence,
+    ).toEqualTypeOf<"default">();
+    expectTypeOf(param.object({ a: param.text() }).optional().presence).toEqualTypeOf<"optional">();
+  });
+
+  it("offers neither default() nor nullable()", () => {
+    const box = param.object({ a: param.text().optional() });
+    // @ts-expect-error an object's default is the record of its field defaults.
+    box.default({ a: "x" });
+    // @ts-expect-error an object cannot be null.
+    box.nullable();
+  });
+
+  it("refines and transforms the assembled object", () => {
+    const span = param.object({ from: param.integer(), to: param.integer() }).refine({
+      refine: (value) => ({ ok: true, value: value.to - value.from }),
+      encode: (length: number) => ({ from: 0, to: length }),
+    });
+    expectTypeOf(span).toExtend<QueryObjectParamBuilder<number, "required">>();
+  });
+});
+
+describe("parameter kinds", () => {
+  it("names every family", () => {
+    expectTypeOf<
+      "boolean" | "choice" | "custom" | "date" | "datetime" | "integer" | "json" | "list"
+    >().toExtend<QueryParamKind>();
+    expectTypeOf<"number" | "object" | "text" | "tuple">().toExtend<QueryParamKind>();
+    expectTypeOf(param.tuple([param.text()]).kind).toEqualTypeOf<QueryParamKind>();
   });
 });

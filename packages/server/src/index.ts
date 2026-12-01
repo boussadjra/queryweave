@@ -114,7 +114,7 @@ export function createQueryUrl<TDefs extends QueryParamDefinitions>(
   value: QueryModelValues<TDefs>,
 ): URL {
   const target = new URL(toUrl(base).href);
-  const managedKeys = new Set<string>(model.keys());
+  const managedKeys = new Set<string>(model.queryKeys());
   const unmanaged: QueryEntry[] = normalizeQueryEntries(target.search).filter(
     ([key]) => !managedKeys.has(key),
   );

@@ -1,6 +1,6 @@
 ---
 title: Upgrading
-description: Migrate between QueryWeave releases with guidance for transition outcomes, async validation, throttling, date parameters, and Vue field bindings.
+description: Migrate between QueryWeave releases with guidance for transition outcomes, async validation, throttling, date, tuple, object, and JSON parameters, and Vue field bindings.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -8,6 +8,56 @@ import { Aside } from "@astrojs/starlight/components";
 Every breaking change is listed here with its migration. The reasoning lives in the linked
 architecture decision record; the [stability policy](/project/support/) explains why breaking
 changes can ship in minor versions before 1.0.
+
+## From 0.1.0-beta.4
+
+Recorded in
+[ADR 0011](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0011-codec-composition.md)
+and the amendment to
+[ADR 0009](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0009-transition-outcomes-and-pending-decodes.md).
+Each section says who it affects; code that uses none of the new families, no list with
+`minItems`, and no exhaustive `switch` over kinds needs only the first two checked.
+
+### An empty list is checked against `minItems`
+
+`?tags=` on a list with `minItems: 1` used to decode to `[]` with no issue. It now reports
+`out_of_range` and recovers like any other value outside the bounds: to the default, to
+`undefined` when optional, or as a failed decode when required. `.default([])` on such a list
+now throws at construction; give it a non-empty default, make it optional, or lower `minItems`.
+
+### Snapshot values are frozen copies
+
+Arrays and plain objects in `runtime.read().values` are frozen copies, so mutating one throws
+instead of silently changing the cached snapshot. Dates and class instances are shared as before. A
+transaction's draft still gets its own unfrozen copies of lists, plain objects, and dates, so code
+that mutates the draft keeps working.
+
+### `QueryParamKind` gains `json`, `object`, and `tuple`
+
+An exhaustive `switch` over `param.kind` needs a `default` branch, as the
+[stability policy](/project/support/) already asks.
+
+### `QueryModel` gains `queryKeys()`
+
+A model with an [object](/concepts/parameters/#object) owns more query keys than it has state
+keys: `price` owns `price.min` and `price.max`. Code that used `model.keys()` to decide which URL
+keys a model manages should call `model.queryKeys()` instead; code that walks the typed state keeps
+using `keys()`. An object written by hand to satisfy `QueryModel` needs the new method.
+
+### Refinements skip a decoded `null`
+
+A refinement never receives `null` or `undefined`, and that now holds when a codec decodes one,
+which a `param.custom` codec could do. Such a value is kept as it is and its refinements do not run,
+matching the value type, which already kept `null` and `undefined` outside what a refinement
+receives.
+
+### Tuples, objects, and JSON no longer need a custom codec
+
+A `param.custom` codec for one of these shapes can move to
+[`param.tuple()`](/concepts/parameters/#tuple), [`param.object()`](/concepts/parameters/#object), or
+[`param.json()`](/concepts/parameters/#json). As with dates, check the spelling first: a tuple is
+repeated values, an object is dotted field keys, and JSON is written with sorted keys. A codec that
+wrote something else should stay custom while the URLs already shared still need to decode.
 
 ## From 0.1.0-beta.3
 

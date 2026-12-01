@@ -17,6 +17,45 @@ function setup(initial = "") {
 }
 
 describe("read", () => {
+  it.each(["__proto__", "constructor", "toString"])(
+    "resets a required %s field without materializing an inherited value",
+    async (key) => {
+      const model = defineQueryModel({ [key]: param.text() });
+      const adapter = createMemoryQueryAdapter({ initial: `?${key}=value` });
+      const runtime = createQueryRuntime({ model, adapter });
+      await runtime.reset();
+      expect(adapter.current()).toBe("");
+      expect(runtime.read().status).toBe("invalid");
+      expect(Object.hasOwn(runtime.read().values, key)).toBe(false);
+      await runtime.replace({ [key]: "again" });
+      expect(runtime.read().values).toStrictEqual({ [key]: "again" });
+      runtime.dispose();
+    },
+  );
+
+  it("preserves a __proto__ field across every transition", async () => {
+    const model = defineQueryModel({ ["__proto__"]: param.text().default("default") });
+    const adapter = createMemoryQueryAdapter({ initial: "?__proto__=initial&utm_source=news" });
+    const runtime = createQueryRuntime({ model, adapter });
+    expect(runtime.read().values).toStrictEqual({ ["__proto__"]: "initial" });
+
+    await runtime.replace({ ["__proto__"]: "replaced" });
+    expect(adapter.current()).toBe("__proto__=replaced&utm_source=news");
+    await runtime.transaction((draft) => {
+      expect(Object.hasOwn(draft, "__proto__")).toBe(true);
+      draft["__proto__"] = "transaction";
+    });
+    expect(adapter.current()).toBe("__proto__=transaction&utm_source=news");
+    await runtime.reset();
+    expect(runtime.read().values).toStrictEqual({ ["__proto__"]: "default" });
+    expect(adapter.current()).toBe("utm_source=news");
+    await runtime.update({ ["__proto__"]: "updated" });
+    expect(runtime.read().values).toStrictEqual({ ["__proto__"]: "updated" });
+    await runtime.remove("__proto__");
+    expect(adapter.current()).toBe("utm_source=news");
+    runtime.dispose();
+  });
+
   it("decodes the current external query", () => {
     const { runtime } = setup("?page=2&search=vue");
     const snapshot = runtime.read();
@@ -313,5 +352,111 @@ describe("dates in transitions", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("composed values in transitions", () => {
+  const catalog = defineQueryModel({
+    page: param.integer({ min: 1 }).default(1),
+    price: param.object({
+      min: param.integer().optional(),
+      max: param.integer().optional(),
+    }),
+    range: param.tuple([param.integer(), param.integer()]).optional(),
+    view: param.json().default({ mode: "grid" }),
+  });
+
+  function setupCatalog(initial = "") {
+    const adapter = createMemoryQueryAdapter({ initial });
+    const runtime = createQueryRuntime({ model: catalog, adapter });
+    return { adapter, runtime };
+  }
+
+  it("writes an object's fields under dotted keys and replaces it as a whole", async () => {
+    const { adapter, runtime } = setupCatalog("?price.min=10&price.max=50");
+    expect(runtime.read().values.price).toStrictEqual({ min: 10, max: 50 });
+
+    await runtime.update({ price: { min: 20, max: undefined } });
+    expect(adapter.current()).toBe("price.min=20");
+  });
+
+  it("preserves a dotted key the object does not declare", async () => {
+    const { adapter, runtime } = setupCatalog("?price.currency=EUR&utm_source=news");
+    await runtime.update({ price: { min: 5, max: undefined }, page: 2 });
+    expect(adapter.current()).toBe("page=2&price.min=5&price.currency=EUR&utm_source=news");
+  });
+
+  it("removes and resets every key an object owns", async () => {
+    const { adapter, runtime } = setupCatalog("?page=3&price.min=10&price.max=50");
+    await runtime.remove("price");
+    expect(adapter.current()).toBe("page=3");
+
+    const second = setupCatalog("?page=3&price.min=10&price.max=50&utm=x");
+    await second.runtime.reset("price");
+    expect(second.adapter.current()).toBe("page=3&utm=x");
+    expect(second.runtime.read().values.price).toStrictEqual({ min: undefined, max: undefined });
+  });
+
+  it("brings back a removed object when a later transition sets it", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = createMemoryQueryAdapter({ initial: "?price.min=10" });
+      const runtime = createQueryRuntime({ model: catalog, adapter, throttle: 100 });
+      await runtime.update({ page: 2 });
+      const writes = Promise.all([
+        runtime.remove("price"),
+        runtime.update({ price: { min: 1, max: 2 } }),
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      await writes;
+      expect(adapter.current()).toBe("page=2&price.min=1&price.max=2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats equal tuples, objects, and JSON values as unchanged", async () => {
+    const view = encodeURIComponent('{"columns":["a","b"],"mode":"list"}');
+    const { runtime } = setupCatalog(`?price.min=1&range=1&range=9&view=${view}`);
+    const result = await runtime.update({
+      price: { min: 1, max: undefined },
+      range: [1, 9],
+      view: { mode: "list", columns: ["a", "b"] },
+    });
+    expect(result.outcome).toBe("unchanged");
+  });
+
+  it("lets a transaction replace an object and keeps an equal copy untouched", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = createMemoryQueryAdapter({ initial: "?price.min=1&page=2" });
+      const runtime = createQueryRuntime({ model: catalog, adapter, throttle: 100 });
+      await runtime.update({ page: 3 });
+      const writes = Promise.all([
+        runtime.remove("price"),
+        runtime.transaction((draft) => {
+          draft.price = { ...draft.price };
+          draft.page = 4;
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      await writes;
+      expect(adapter.current()).toBe("page=4");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a transaction its own copy of a decoded object", async () => {
+    const { adapter, runtime } = setupCatalog("?price.min=1");
+    const snapshot = runtime.read();
+    expect(Object.isFrozen(snapshot.values.price)).toBe(true);
+
+    await runtime.transaction((draft) => {
+      (draft.price as { min: number | undefined }).min = 2;
+    });
+
+    expect(snapshot.values.price).toStrictEqual({ min: 1, max: undefined });
+    expect(adapter.current()).toBe("price.min=2");
   });
 });

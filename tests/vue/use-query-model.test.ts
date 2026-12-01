@@ -122,6 +122,46 @@ describe("useQueryModel", () => {
     stop();
   });
 
+  it.each(["toString", "constructor"])(
+    "drops a required %s field instead of exposing the inherited member",
+    async (key) => {
+      const strict = defineQueryModel({ [key]: param.text(), page: param.integer().default(1) });
+      const adapter = createMemoryQueryAdapter({ initial: `?${key}=abc` });
+      const { result: binding, stop } = withScope(() => useQueryModel(strict, { adapter }));
+      const values = binding.values as Readonly<Record<string, unknown>>;
+      expect(values[key]).toBe("abc");
+
+      void adapter.push([["page", "2"]]);
+      await nextTick();
+
+      expect(binding.status).toBe("invalid");
+      expect(Object.hasOwn(values, key)).toBe(false);
+      expect(values[key]).toBe(Object.prototype[key as keyof object]);
+      stop();
+    },
+  );
+
+  it("adds a __proto__ field that was absent as an own value without changing the prototype", async () => {
+    const strict = defineQueryModel({ ["__proto__"]: param.text() });
+    const adapter = createMemoryQueryAdapter();
+    const { result: binding, stop } = withScope(() => useQueryModel(strict, { adapter }));
+    const values = binding.values as Readonly<Record<string, unknown>>;
+    expect(binding.status).toBe("invalid");
+    expect(Object.hasOwn(values, "__proto__")).toBe(false);
+    void adapter.push([["__proto__", "value"]]);
+    await nextTick();
+
+    expect(binding.status).toBe("valid");
+    expect(Object.hasOwn(values, "__proto__")).toBe(true);
+    expect(values["__proto__"]).toBe("value");
+    expect(Object.getPrototypeOf(values)).toBe(Object.prototype);
+
+    void adapter.push([]);
+    await nextTick();
+    expect(Object.hasOwn(values, "__proto__")).toBe(false);
+    stop();
+  });
+
   it("keeps an unchanged list identity so watchers stay quiet", async () => {
     const adapter = createMemoryQueryAdapter({ initial: "?tags=a&tags=b" });
     const { result: filters, stop } = withScope(() => useQueryModel(productFilters, { adapter }));
@@ -158,6 +198,35 @@ describe("useQueryModel", () => {
     await filters.update({ at: new Date("2026-09-25T10:00:00Z") });
     await nextTick();
     expect(atWatcher).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("keeps an unchanged object, tuple, or JSON value so watchers stay quiet", async () => {
+    const catalog = defineQueryModel({
+      price: param.object({ min: param.integer().optional(), max: param.integer().optional() }),
+      range: param.tuple([param.integer(), param.integer()]).optional(),
+      view: param.json().optional(),
+      page: param.integer({ min: 1 }).default(1),
+    });
+    const view = encodeURIComponent('{"a":[1,{"b":2}]}');
+    const adapter = createMemoryQueryAdapter({
+      initial: `?price.min=1&range=1&range=2&view=${view}`,
+    });
+    const { result: filters, stop } = withScope(() => useQueryModel(catalog, { adapter }));
+    const watcher = vi.fn<() => void>();
+    watch(() => [filters.values.price, filters.values.range, filters.values.view], watcher);
+    const before = filters.values.price;
+
+    await filters.update({ page: 2 });
+    await filters.update({ view: { a: [1, { b: 2 }] }, price: { min: 1, max: undefined } });
+    await nextTick();
+    expect(filters.values.price).toBe(before);
+    expect(watcher).not.toHaveBeenCalled();
+
+    await filters.update({ price: { min: 2, max: undefined } });
+    await nextTick();
+    expect(watcher).toHaveBeenCalledTimes(1);
+    expect(filters.values.price).toStrictEqual({ min: 2, max: undefined });
     stop();
   });
 

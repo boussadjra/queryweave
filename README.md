@@ -112,13 +112,13 @@ Run `pnpm bundle:size` to rebuild the packages and update these generated tables
 
 | Package                       |      ESM | ESM gzip | minified | min+gzip | min+Brotli |
 | ----------------------------- | -------: | -------: | -------: | -------: | ---------: |
-| `@queryweave/core`            | 46.77 kB | 11.69 kB | 21.89 kB |  7.39 kB |    6.67 kB |
+| `@queryweave/core`            | 64.77 kB | 16.17 kB | 29.88 kB |  9.91 kB |    8.88 kB |
 | `@queryweave/testing`         |  1.76 kB |    742 B |    780 B |    491 B |      433 B |
 | `@queryweave/browser`         |  2.71 kB |  1.11 kB |  1.13 kB |    564 B |      472 B |
-| `@queryweave/server`          |  3.05 kB |  1.22 kB |    940 B |    469 B |      409 B |
+| `@queryweave/server`          |  3.05 kB |  1.22 kB |    945 B |    472 B |      412 B |
 | `@queryweave/node`            |  3.77 kB |  1.45 kB |  1.32 kB |    691 B |      608 B |
 | `@queryweave/standard-schema` |  1.18 kB |    537 B |    558 B |    341 B |      299 B |
-| `@queryweave/vue`             |  4.40 kB |  1.64 kB |  1.85 kB |    915 B |      829 B |
+| `@queryweave/vue`             |  5.18 kB |  1.90 kB |  2.26 kB |  1.09 kB |      998 B |
 | `@queryweave/vue-router`      |  3.25 kB |  1.36 kB |  1.32 kB |    699 B |      616 B |
 | `@queryweave/nuxt`            |  2.87 kB |  1.60 kB |  1.25 kB |    911 B |      781 B |
 
@@ -132,15 +132,15 @@ remain external so the figures show QueryWeave's contribution.
 | Consumer scenario           | minified |    gzip |  Brotli |
 | --------------------------- | -------: | ------: | ------: |
 | Query string parser         |    724 B |   466 B |   390 B |
-| Single text model (named)   |  9.60 kB | 3.24 kB | 2.94 kB |
-| Single text model (`param`) | 16.61 kB | 5.37 kB | 4.83 kB |
-| Typical core runtime        | 16.81 kB | 5.69 kB | 5.15 kB |
-| Browser runtime             | 16.19 kB | 5.67 kB | 5.11 kB |
-| Web server parsing          | 10.49 kB | 3.51 kB | 3.17 kB |
-| Node request parsing        | 11.50 kB | 3.91 kB | 3.54 kB |
-| Vue binding                 | 16.47 kB | 5.73 kB | 5.23 kB |
-| Vue + Vue Router            | 17.77 kB | 6.19 kB | 5.58 kB |
-| Nuxt runtime                | 18.27 kB | 6.39 kB | 5.76 kB |
+| Single text model (named)   | 11.62 kB | 3.94 kB | 3.57 kB |
+| Single text model (`param`) | 24.25 kB | 7.76 kB | 6.94 kB |
+| Typical core runtime        | 19.20 kB | 6.56 kB | 5.93 kB |
+| Browser runtime             | 18.41 kB | 6.45 kB | 5.84 kB |
+| Web server parsing          | 12.51 kB | 4.21 kB | 3.81 kB |
+| Node request parsing        | 13.52 kB | 4.62 kB | 4.17 kB |
+| Vue binding                 | 19.10 kB | 6.66 kB | 6.01 kB |
+| Vue + Vue Router            | 20.40 kB | 7.12 kB | 6.44 kB |
+| Nuxt runtime                | 20.90 kB | 7.32 kB | 6.59 kB |
 
 <!-- consumer-size-table:end -->
 

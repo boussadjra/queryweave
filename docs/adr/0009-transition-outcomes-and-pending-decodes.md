@@ -183,3 +183,12 @@ represent are rejected at construction: a list whose item consumes repeated valu
   arrive, `QueryTransitionOutcome` gains members such as `superseded` rather than changing meaning.
 - `QueryIssueCode` and `QueryParamKind` stay closed unions. Adding a member is a minor change under
   the stability policy, and an exhaustive `switch` should keep a `default` branch.
+
+## Amendment: length bounds apply to the empty spelling
+
+Added on 2026-12-01. The empty spelling `tags=` used to decode to `[]` before a list's
+`minItems` and `maxItems` were checked, so a list declared with `minItems: 1` could still hold
+nothing. The bounds now apply to it like any other value: with `minItems: 1`, `tags=` reports
+`out_of_range` and recovers by presence, in the synchronous and the asynchronous decode. Because a
+default must be accepted by its own parameter, `.default([])` on such a list now throws at
+construction. A list without `minItems` is unaffected.
