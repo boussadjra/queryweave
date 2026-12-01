@@ -12,8 +12,25 @@ changes can ship in minor versions before 1.0.
 ## From 0.1.0-beta.4
 
 Recorded in
-[ADR 0011](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0011-codec-composition.md).
-Nothing changes unless you use the new families, with three exceptions.
+[ADR 0011](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0011-codec-composition.md)
+and the amendment to
+[ADR 0009](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0009-transition-outcomes-and-pending-decodes.md).
+Each section says who it affects; code that uses none of the new families, no list with
+`minItems`, and no exhaustive `switch` over kinds needs only the first two checked.
+
+### An empty list is checked against `minItems`
+
+`?tags=` on a list with `minItems: 1` used to decode to `[]` with no issue. It now reports
+`out_of_range` and recovers like any other value outside the bounds: to the default, to
+`undefined` when optional, or as a failed decode when required. `.default([])` on such a list
+now throws at construction; give it a non-empty default, make it optional, or lower `minItems`.
+
+### Snapshot values are frozen copies
+
+Arrays and plain objects in `runtime.read().values` are frozen copies, so mutating one throws
+instead of silently changing the cached snapshot. Dates and class instances are shared as before. A
+transaction's draft still gets its own unfrozen copies of lists, plain objects, and dates, so code
+that mutates the draft keeps working.
 
 ### `QueryParamKind` gains `json`, `object`, and `tuple`
 

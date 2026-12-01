@@ -8,6 +8,7 @@ import {
   type QueryTransform,
 } from "./refinement";
 import { failValue, okValue, type QueryValueResult } from "./results";
+import { frozenCopy, isPlainData } from "./value";
 
 /** Parameter families implemented by this release. */
 export type QueryParamKind =
@@ -295,7 +296,7 @@ function holdsDate(value: unknown): boolean {
     value instanceof Date ||
     (Array.isArray(value)
       ? value.some((item: unknown) => holdsDate(item))
-      : isPlainObject(value) && Object.values(value).some((item) => holdsDate(item)))
+      : isPlainData(value) && Object.values(value).some((item) => holdsDate(item)))
   );
 }
 
@@ -306,7 +307,7 @@ function holdsDate(value: unknown): boolean {
  */
 function handOut(value: unknown): unknown {
   if (value instanceof Date) {
-    return new Date(value.getTime());
+    return frozenCopy(value);
   }
   if (!holdsDate(value)) {
     return value;
@@ -650,33 +651,6 @@ function encodeWithState(
     return state.nullable ? [""] : [];
   }
   return state.raw.encode(unrefine(state, value), context);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-/**
- * Defaults are shared by every decode of every runtime that uses the model, so they are copied
- * and frozen. A transaction that tries to mutate one fails instead of corrupting the next request.
- */
-function frozenCopy<TValue>(value: TValue): TValue {
-  if (value instanceof Date) {
-    return new Date(value.getTime()) as TValue;
-  }
-  if (Array.isArray(value)) {
-    return Object.freeze(value.map((item: unknown) => frozenCopy(item))) as TValue;
-  }
-  if (isPlainObject(value)) {
-    return freezeRecord(
-      Object.entries(value).map(([key, item]) => [key, frozenCopy(item)]),
-    ) as TValue;
-  }
-  return value;
 }
 
 function assertDefaultDecodes(state: ParamState): void {
@@ -1361,6 +1335,9 @@ function isExplicitlyEmptyList(input: readonly string[]): boolean {
 }
 
 function prepareListValues(input: readonly string[]): ListPreparation {
+  if (isExplicitlyEmptyList(input)) {
+    return { kept: [], dropped: false };
+  }
   const kept: string[] = [];
   let dropped = false;
   for (const value of input) {
@@ -1445,9 +1422,6 @@ function createListCodec(item: QueryParam<unknown>, options: ListParamOptions): 
 
   return {
     decode: (input, context) => {
-      if (isExplicitlyEmptyList(input)) {
-        return okValue([]);
-      }
       const preparation = prepareListValues(input);
       const results = preparation.kept.map((value, index) =>
         item.codec.decode([value], itemContext(context, index)),
@@ -1455,9 +1429,6 @@ function createListCodec(item: QueryParam<unknown>, options: ListParamOptions): 
       return collectListItems(input, preparation, results, context, options);
     },
     decodeAsync: async (input, context) => {
-      if (isExplicitlyEmptyList(input)) {
-        return okValue([]);
-      }
       const preparation = prepareListValues(input);
       const results = await Promise.all(
         preparation.kept.map(async (value, index) => {
@@ -1642,7 +1613,7 @@ function writeJson(value: unknown, context: QueryEncodeContext, ancestors: Set<o
   if (typeof value === "number" && Number.isFinite(value)) {
     return value === 0 ? "0" : JSON.stringify(value);
   }
-  if (Array.isArray(value) || isPlainObject(value)) {
+  if (isPlainData(value)) {
     if (ancestors.has(value)) {
       throw new TypeError(`"${labelOf(context)}" holds a circular structure JSON cannot write.`);
     }
@@ -1655,7 +1626,7 @@ function writeJson(value: unknown, context: QueryEncodeContext, ancestors: Set<o
       }
       written = `[${items.join(",")}]`;
     } else {
-      const record = value;
+      const record = value as Readonly<Record<string, unknown>>;
       const members = Object.keys(record)
         .toSorted(compareCodeUnits)
         .map((key) => `${JSON.stringify(key)}:${writeJson(record[key], context, ancestors)}`);

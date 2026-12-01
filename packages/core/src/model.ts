@@ -16,6 +16,7 @@ import {
 } from "./query-input";
 import { isPromiseLike, type QueryRefinement, type QueryRefinementResult } from "./refinement";
 import type { DecodeResult, QueryValueResult } from "./results";
+import { ownValue } from "./value";
 
 /** The shape accepted by {@link defineQueryModel}. */
 export type QueryParamDefinitions = Readonly<Record<string, QueryParamBase>>;
@@ -105,8 +106,7 @@ function mergeResults(
   keys: readonly string[],
   results: readonly QueryValueResult<unknown>[],
 ): MergedDecode {
-  const values: Record<string, unknown> = {};
-  const partial: Record<string, unknown> = {};
+  const entries: [string, unknown][] = [];
   const issues: QueryIssue[] = [];
   let ok = true;
 
@@ -117,14 +117,13 @@ function mergeResults(
     }
     issues.push(...result.issues);
     if (result.ok) {
-      values[key] = result.value;
-      partial[key] = result.value;
+      entries.push([key, result.value]);
     } else {
       ok = false;
     }
   }
 
-  return { ok, values, partial, issues };
+  return { ok, values: Object.fromEntries(entries), partial: Object.fromEntries(entries), issues };
 }
 
 const ignore = (): void => undefined;
@@ -247,19 +246,19 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
   };
 
   const defaults = (): QueryModelDefaults<TDefs> => {
-    const values: Record<string, unknown> = {};
+    const entries: [string, unknown][] = [];
     for (const key of keys) {
       const definition = params[key];
       if (definition === undefined) {
         continue;
       }
       if (definition.presence === "default") {
-        values[key] = (definition as { readonly defaultValue?: unknown }).defaultValue;
+        entries.push([key, (definition as { readonly defaultValue?: unknown }).defaultValue]);
       } else if (definition.presence === "optional") {
-        values[key] = undefined;
+        entries.push([key, undefined]);
       }
     }
-    return values as QueryModelDefaults<TDefs>;
+    return Object.fromEntries(entries) as QueryModelDefaults<TDefs>;
   };
 
   const encode = (value: QueryModelValues<TDefs>): QueryOutput => {
@@ -271,7 +270,7 @@ export function defineQueryModel<TDefs extends QueryParamDefinitions>(
       if (definition === undefined) {
         continue;
       }
-      encodeParam(definition, source[key], key, encodeContext(key), entries);
+      encodeParam(definition, ownValue(source, key), key, encodeContext(key), entries);
     }
 
     return entries;

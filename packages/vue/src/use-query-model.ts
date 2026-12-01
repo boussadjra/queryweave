@@ -179,10 +179,22 @@ export function useQueryModel<TDefs extends QueryParamDefinitions>(
     const target = state as Record<string, unknown>;
     for (const key of model.keys()) {
       // An invalid snapshot omits a failed required key; the binding must not keep a stale value.
-      if (!(key in next)) {
+      // Presence is an own property: `toString` and `__proto__` are inherited by every object.
+      if (!Object.hasOwn(next, key)) {
         delete target[key];
       } else if (!sameValue(target[key], next[key])) {
-        target[key] = next[key];
+        // Assigning `__proto__` would reach Object.prototype's accessor and change the prototype,
+        // so it is defined as an own property. Vue never tracks that name, so it is not reactive.
+        if (key === "__proto__") {
+          Object.defineProperty(target, key, {
+            configurable: true,
+            enumerable: true,
+            value: next[key],
+            writable: true,
+          });
+        } else {
+          target[key] = next[key];
+        }
       }
     }
     issuesRef.value = snapshot.issues;

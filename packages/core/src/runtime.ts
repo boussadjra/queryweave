@@ -19,6 +19,7 @@ import {
   type QueryOutput,
 } from "./query-input";
 import type { DecodeResult } from "./results";
+import { copyPlainData, frozenCopy, isPlainData, ownValue } from "./value";
 
 /*
  * `core` compiles against ES2023 alone and takes no environment's types, so the two timer
@@ -137,9 +138,10 @@ export interface QueryRuntime<TDefs extends QueryParamDefinitions> {
     options?: QueryTransitionOptions,
   ): Promise<QueryTransitionResult<QueryModelValues<TDefs>>>;
   /**
-   * Mutate a private draft and commit it once. The draft is a shallow copy: replace nested
-   * objects rather than mutating them; decoded objects and JSON values are frozen. The mutator must not start another transition on the same
-   * runtime, because it holds the transition queue while it runs.
+   * Mutate a private draft and commit it once. The draft holds its own unfrozen copies of lists,
+   * plain objects, and dates, so mutating them cannot change the snapshot; the value types are
+   * readonly, so typed code replaces a composed value instead. The mutator must not start another
+   * transition on the same runtime, because it holds the transition queue while it runs.
    */
   transaction(
     mutate: (draft: QueryModelValues<TDefs>) => void | Promise<void>,
@@ -178,33 +180,29 @@ function toKeyList<TKey extends string>(keys: TKey | readonly TKey[]): readonly 
   return typeof keys === "string" ? [keys] : keys;
 }
 
-/** A draft gets its own lists and dates, so mutating one cannot change the snapshot it came from. */
+/**
+ * A draft gets its own lists, plain objects, and dates, unfrozen, so it can be mutated without
+ * changing the frozen snapshot it came from. Class instances are shared as they are.
+ */
 function cloneValue(value: unknown): unknown {
   if (value instanceof Date) {
-    return new Date(value.getTime());
+    return frozenCopy(value);
   }
-  return Array.isArray(value) ? value.map((item: unknown) => cloneValue(item)) : value;
+  return isPlainData(value) ? copyPlainData(value, cloneValue) : value;
 }
 
 function cloneValues<TValues extends object>(values: TValues): TValues {
-  const clone: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(values)) {
+  const clone = { ...values } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(clone)) {
     clone[key] = cloneValue(value);
   }
   return clone as TValues;
 }
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 /**
- * Whether a mutator left a value alone. Dates compare by time, and lists, tuples, objects, and
- * JSON values by content, so an equal copy counts as untouched.
+ * Whether a mutator left a value alone. A draft copies lists, plain objects, and dates, so a copy
+ * counts as untouched while its contents are equal: dates by time, and lists, tuples, objects,
+ * and JSON values by content.
  */
 function sameValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) {
@@ -213,20 +211,17 @@ function sameValue(left: unknown, right: unknown): boolean {
   if (left instanceof Date && right instanceof Date) {
     return Object.is(left.getTime(), right.getTime());
   }
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return (
-      left.length === right.length &&
-      left.every((item: unknown, index) => sameValue(item, right[index]))
-    );
+  if (!isPlainData(left) || !isPlainData(right) || Array.isArray(left) !== Array.isArray(right)) {
+    return false;
   }
-  if (isRecord(left) && isRecord(right)) {
-    const keys = Object.keys(left);
-    return (
-      keys.length === Object.keys(right).length &&
-      keys.every((key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]))
-    );
-  }
-  return false;
+  const keys = Reflect.ownKeys(left);
+  return (
+    keys.length === Reflect.ownKeys(right).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(right, key) && sameValue(Reflect.get(left, key), Reflect.get(right, key)),
+    )
+  );
 }
 
 function navigationResult(value: QueryNavigationResult | void): QueryNavigationResult {
@@ -282,15 +277,12 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
   };
 
   const toSnapshot = (result: DecodeResult<Values>, status?: QueryStatus): Snapshot => {
-    const values = result.ok
-      ? result.value
-      : ({ ...model.defaults(), ...result.partial } as Values);
-    return {
+    return frozenCopy({
       status: status ?? (result.ok ? "valid" : "invalid"),
-      values: Object.freeze(values),
+      values: result.ok ? result.value : ({ ...model.defaults(), ...result.partial } as Values),
       issues: result.issues,
       result,
-    };
+    });
   };
 
   const emit = (snapshot: Snapshot): void => {
@@ -603,16 +595,19 @@ export function createQueryRuntime<TDefs extends QueryParamDefinitions>(
       }, options_),
     reset: async (keys, options_) =>
       transition((current, omitted) => {
-        const target = keys === undefined ? model.keys() : toKeyList(keys);
+        const target = toKeyList(keys ?? model.keys());
         const defaults = model.defaults() as Record<string, unknown>;
-        const next = { ...current } as Record<string, unknown>;
-        for (const key of target) {
-          next[key] = defaults[key];
-          for (const queryKey of ownedBy(key)) {
-            omitted.delete(queryKey);
-          }
-        }
-        return next as Values;
+        return {
+          ...current,
+          ...Object.fromEntries(
+            target.map((key) => {
+              for (const queryKey of ownedBy(key)) {
+                omitted.delete(queryKey);
+              }
+              return [key, ownValue(defaults, key)];
+            }),
+          ),
+        };
       }, options_),
     transaction: async (mutate, options_) =>
       transition(async (current, omitted) => {
