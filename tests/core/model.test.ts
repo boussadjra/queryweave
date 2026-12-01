@@ -52,6 +52,18 @@ describe("keys", () => {
   );
 });
 
+describe("encode", () => {
+  it("reads fields through getters, so a class instance still encodes", () => {
+    class State {
+      get page(): number {
+        return 3;
+      }
+    }
+    const model = defineQueryModel({ page: param.integer().default(1) });
+    expect(model.encode(new State() as never)).toStrictEqual([["page", "3"]]);
+  });
+});
+
 describe("defaults", () => {
   it("materializes defaults and optional absences", () => {
     expect(productFilters.defaults()).toStrictEqual({

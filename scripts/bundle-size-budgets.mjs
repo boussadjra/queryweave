@@ -7,28 +7,33 @@
  * the `param` registry, which references every family (ADR 0008); a named-constructor model pays
  * for them only when it imports them. The Vue binding gained about 65 B for remembering a provided
  * adapter against its own component (ADR 0006 amendment).
+ *
+ * The 2026-12 step-up covers frozen snapshot copies that keep symbol-keyed and non-enumerable
+ * properties (about 60 B gzip in core), transaction drafts that copy plain objects and compare
+ * them by content (about 130 B), and the Vue binding keeping `Object.prototype` field names such
+ * as `__proto__` and `toString` in step with the snapshot (about 40 B).
  */
 export const packageMinifiedGzipBudgets = {
   "@queryweave/browser": 600,
-  "@queryweave/core": 7_500,
+  "@queryweave/core": 7_700,
   "@queryweave/node": 710,
   "@queryweave/nuxt": 925,
   "@queryweave/server": 480,
   "@queryweave/standard-schema": 350,
   "@queryweave/testing": 500,
-  "@queryweave/vue": 935,
+  "@queryweave/vue": 1_000,
   "@queryweave/vue-router": 710,
 };
 
 export const consumerMinifiedGzipBudgets = {
-  browser: 5_750,
-  node: 4_000,
-  nuxt: 6_450,
+  browser: 5_950,
+  node: 4_150,
+  nuxt: 6_750,
   "query-string": 480,
-  server: 3_600,
-  "text-model": 3_350,
-  "text-model-registry": 5_450,
-  "typical-core": 5_800,
-  vue: 5_800,
-  "vue-router": 6_250,
+  server: 3_750,
+  "text-model": 3_450,
+  "text-model-registry": 5_650,
+  "typical-core": 6_050,
+  vue: 6_100,
+  "vue-router": 6_550,
 };

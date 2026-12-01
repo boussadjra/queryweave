@@ -274,6 +274,88 @@ describe("snapshots", () => {
     runtime.dispose();
   });
 
+  it("keeps symbol-keyed and non-enumerable properties of custom codec data", () => {
+    const marker = Symbol("marker");
+    const source: Record<PropertyKey, unknown> = { visible: 1, [marker]: "symbol" };
+    Object.defineProperty(source, "hidden", { value: "hidden", enumerable: false });
+    const cycle: Record<string, unknown> = { name: "cycle" };
+    cycle["self"] = cycle;
+    const custom = defineQueryModel({
+      data: param.custom({
+        decode: () => ({ ok: true, value: { source, cycle }, issues: [] }),
+        encode: () => ["custom"],
+      }),
+    });
+    const runtime = createQueryRuntime({
+      model: custom,
+      adapter: createMemoryQueryAdapter({ initial: "?data=custom" }),
+    });
+    const data = runtime.read().values.data;
+
+    expect(data.source).not.toBe(source);
+    expect(data.source[marker]).toBe("symbol");
+    expect(Object.getOwnPropertyDescriptor(data.source, "hidden")).toMatchObject({
+      value: "hidden",
+      enumerable: false,
+    });
+    expect(Object.keys(data.source)).toStrictEqual(["visible"]);
+    expect(Object.isFrozen(data.source)).toBe(true);
+    expect(data.cycle["self"]).toBe(data.cycle);
+    runtime.dispose();
+  });
+
+  it("gives a transaction an unfrozen copy of custom codec objects", async () => {
+    const custom = defineQueryModel({
+      filter: param
+        .custom<{ readonly min: number }>({
+          decode: (input) => ({ ok: true, value: { min: Number(input[0]) }, issues: [] }),
+          encode: (value) => [String(value.min)],
+        })
+        .default({ min: 0 }),
+      page: param.integer().default(1),
+    });
+    const adapter = createMemoryQueryAdapter({ initial: "?filter=1" });
+    const runtime = createQueryRuntime({ model: custom, adapter });
+    const snapshot = runtime.read();
+
+    await runtime.transaction((draft) => {
+      (draft.filter as { min: number }).min = 5;
+    });
+    expect(adapter.current()).toBe("filter=5");
+    expect(snapshot.values.filter).toStrictEqual({ min: 1 });
+    runtime.dispose();
+  });
+
+  it("treats an untouched copy of a custom codec object as unchanged in a transaction", async () => {
+    vi.useFakeTimers();
+    try {
+      const custom = defineQueryModel({
+        filter: param
+          .custom<{ readonly min: number }>({
+            decode: (input) => ({ ok: true, value: { min: Number(input[0]) }, issues: [] }),
+            encode: (value) => [String(value.min)],
+          })
+          .optional(),
+        page: param.integer().default(1),
+      });
+      const adapter = createMemoryQueryAdapter({ initial: "?filter=1&page=2" });
+      const runtime = createQueryRuntime({ model: custom, adapter, throttle: 100 });
+      await runtime.update({ page: 3 });
+      const writes = Promise.all([
+        runtime.remove("filter"),
+        runtime.transaction((draft) => {
+          draft.page = 4;
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      await writes;
+      expect(adapter.current()).toBe("page=4");
+      runtime.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("protects decoded lists from mutation without changing the URL or later transitions", async () => {
     const adapter = createMemoryQueryAdapter({ initial: "?page=2&tags=one" });
     const runtime = createQueryRuntime({ model, adapter });
