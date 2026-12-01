@@ -9,6 +9,27 @@ Every breaking change is listed here with its migration. The reasoning lives in 
 architecture decision record; the [stability policy](/project/support/) explains why breaking
 changes can ship in minor versions before 1.0.
 
+## From 0.1.0-beta.4
+
+Recorded in the amendment to
+[ADR 0009](https://github.com/boussadjra/queryweave/blob/main/docs/adr/0009-transition-outcomes-and-pending-decodes.md).
+Nothing changes for a list without `minItems`, or for a transaction that replaces values rather
+than mutating them.
+
+### An empty list is checked against `minItems`
+
+`?tags=` on a list with `minItems: 1` used to decode to `[]` with no issue. It now reports
+`out_of_range` and recovers like any other value outside the bounds: to the default, to
+`undefined` when optional, or as a failed decode when required. `.default([])` on such a list
+now throws at construction; give it a non-empty default, make it optional, or lower `minItems`.
+
+### Snapshot values are frozen copies
+
+Arrays and plain objects in `runtime.read().values` are frozen copies, so mutating one throws
+instead of silently changing the cached snapshot. Dates and class instances are shared as before. A
+transaction's draft still gets its own unfrozen copies of lists, plain objects, and dates, so code
+that mutates the draft keeps working.
+
 ## From 0.1.0-beta.3
 
 Recorded in
